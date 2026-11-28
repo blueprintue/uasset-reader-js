@@ -541,7 +541,7 @@
   /* eslint-enable */
 
 
-  /* global DataView, EPackageFileTag, EUnrealEngineObjectUE4Version, EUnrealEngineObjectUE5Version, GatherableTextData, SourceSiteContexts, Uasset, Uint8Array */
+  /* global BigInt, DataView, EPackageFileTag, EUnrealEngineObjectUE4Version, EUnrealEngineObjectUE5Version, GatherableTextData, SourceSiteContexts, Uasset, Uint8Array */
   /**
    * Main public entry point.
    *
@@ -866,13 +866,29 @@
    * Resolve FName.
    *
    * @function ReaderUasset#resolveFName
-   * @param {number} idx - name of what we read
+   * @param {(number|bigint)} idx - name index or serialized FName
    * @returns {string}
    * @private
    */
   ReaderUasset.prototype.resolveFName = function resolveFName(idx) {
-    if (this.uasset.names[idx]) {
-      return this.uasset.names[idx].Name;
+    /** @type {number} */
+    var nameIndex = Number(idx);
+    /** @type {number} */
+    var nameNumber = 0;
+    /** @type {string} */
+    var nameSuffix = "";
+
+    if (typeof idx === "bigint") {
+      nameIndex = Number(idx % BigInt("4294967296"));
+      nameNumber = Number(idx / BigInt("4294967296"));
+    }
+
+    if (this.uasset.names[nameIndex]) {
+      if (nameNumber > 0) {
+        nameSuffix = "_" + (nameNumber - 1);
+      }
+
+      return this.uasset.names[nameIndex].Name + nameSuffix;
     }
 
     return "";
