@@ -1532,6 +1532,821 @@ ReaderUasset.prototype.analyze = function analyze(bytes, saveHexView) {
     return this.uasset;
 };
 
+// region Decode Blueprints
+
+/**
+ * Decode the graph and node export layout of a Blueprint.
+ *
+ * @function ReaderUasset#decodeBlueprint
+ * @returns {object} Blueprint graph and node export references
+ * @public
+ */
+/* eslint-disable-next-line max-statements */
+ReaderUasset.prototype.decodeBlueprint = function decodeBlueprint() {
+    /** @type {Array} */
+    var exportClasses = [];
+    /** @type {Array} */
+    var graphs = [];
+    /** @type {number} */
+    var idx = 0;
+    /** @type {number} */
+    var idxNode;
+    /** @type {number} */
+    var idxPin;
+    /** @type {object} */
+    var exp;
+    /** @type {object} */
+    var graph;
+    /** @type {object} */
+    var node;
+    /** @type {object} */
+    var pin;
+    /** @type {number} */
+    var packageIndex;
+    /** @type {string} */
+    var blueprintName = "";
+    /** @type {Array} */
+    var nodeProperties;
+    /** @type {Array} */
+    var pins;
+    /** @type {object} */
+    var pinArray;
+
+    for (; idx < this.uasset.exports.length; ++idx) {
+        exp = this.uasset.exports[idx];
+        packageIndex = exp.classIndex;
+
+        if (packageIndex > 0) {
+            exportClasses[idx] = exportClasses[packageIndex - 1] || "";
+        } else if (packageIndex < 0) {
+            exp = this.uasset.imports.Imports[-packageIndex - 1];
+            if (exp) {
+                exportClasses[idx] = exp.objectName;
+            } else {
+                exportClasses[idx] = "";
+            }
+        } else {
+            exportClasses[idx] = "";
+        }
+
+        if (exportClasses[idx] === "Blueprint") {
+            blueprintName = this.uasset.exports[idx].objectName;
+        }
+    }
+
+    for (idx = 0; idx < this.uasset.exports.length; ++idx) {
+        exp = this.uasset.exports[idx];
+        if (exportClasses[idx] !== "EdGraph") {
+            continue;
+        }
+
+        graph = {
+            name       : exp.objectName,
+            exportIndex: idx + 1,
+            nodes      : []
+        };
+
+        for (idxNode = 0; idxNode < this.uasset.exports.length; ++idxNode) {
+            node = this.uasset.exports[idxNode];
+            if (node.outerIndex !== idx + 1 || exportClasses[idxNode].indexOf("K2Node_") !== 0) {
+                continue;
+            }
+
+            nodeProperties = this.decodeExportProperties(idxNode + 1);
+            pins = [];
+            pinArray = nodeProperties.find(function findPinArray(property) {
+                return property.name === "Pins";
+            });
+
+            if (pinArray && Array.isArray(pinArray.value)) {
+                for (idxPin = 0; idxPin < pinArray.value.length; ++idxPin) {
+                    packageIndex = pinArray.value[idxPin].packageIndex;
+                    if (packageIndex > 0 && exportClasses[packageIndex - 1] === "EdGraphPin") {
+                        pins.push(this.decodeBlueprintPin(packageIndex));
+                    }
+                }
+            }
+
+            if (pins.length === 0) {
+                for (packageIndex = 0; packageIndex < this.uasset.exports.length; ++packageIndex) {
+                    pin = this.uasset.exports[packageIndex];
+                    if (pin.outerIndex === idxNode + 1 && exportClasses[packageIndex] === "EdGraphPin") {
+                        pins.push(this.decodeBlueprintPin(packageIndex + 1));
+                    }
+                }
+            }
+
+            if (pins.length === 0) {
+                pins = this.decodeCustomBlueprintPins(idxNode + 1);
+            }
+
+            graph.nodes.push({
+                name        : node.objectName,
+                className   : exportClasses[idxNode],
+                exportIndex : idxNode + 1,
+                serialOffset: Number(node.serialOffset),
+                serialSize  : Number(node.serialSize),
+                properties  : nodeProperties,
+                pins        : pins
+            });
+        }
+
+        graphs.push(graph);
+    }
+
+    this.resolveCustomBlueprintPinLinks(graphs);
+
+    return {
+        name  : blueprintName,
+        graphs: graphs
+    };
+};
+
+/**
+ * Decode tagged properties from an export's serialized data.
+ *
+ * @function ReaderUasset#decodeExportProperties
+ * @param {number} exportIndex - one-based export index
+ * @returns {Array} decoded property tags
+ * @public
+ */
+ReaderUasset.prototype.decodeExportProperties = function decodeExportProperties(exportIndex) {
+    var exp = this.uasset.exports[exportIndex - 1];
+
+    if (!exp) {
+        return [];
+    }
+
+    return this.decodePropertyRange(Number(exp.serialOffset), Number(exp.serialSize));
+};
+
+/**
+ * Decode tagged properties from a serialized byte range.
+ *
+ * @function ReaderUasset#decodePropertyRange
+ * @param {number} startOffset  - byte offset of the property range
+ * @param {number} propertySize - number of bytes in the property range
+ * @returns {Array} decoded property tags
+ * @private
+ */
+/* eslint-disable max-lines-per-function,complexity,max-statements,no-ternary,operator-assignment */
+ReaderUasset.prototype.decodePropertyRange = function decodePropertyRange(startOffset, propertySize) {
+    /** @type {object} */
+    var that = this;
+    /** @type {DataView} */
+    var view = new DataView(this.bytes.buffer, this.bytes.byteOffset, this.bytes.byteLength);
+    /** @type {number} */
+    var offset;
+    /** @type {number} */
+    var end;
+    /** @type {number} */
+    var tagSize;
+    /** @type {number} */
+    var valueEnd;
+    /** @type {number} */
+    var tagStart;
+    /** @type {number} */
+    var arrayCount;
+    /** @type {number} */
+    var idx;
+    /** @type {number} */
+    var nameIndex;
+    /** @type {number} */
+    var nameNumber;
+    /** @type {number} */
+    var reference;
+    /** @type {string} */
+    var propertyName;
+    /** @type {string} */
+    var propertyType;
+    /** @type {string} */
+    var structName;
+    /** @type {object} */
+    var tag;
+    /** @type {Array} */
+    var tags = [];
+    /** @type {Array} */
+    var values;
+    /** @type {number} */
+    var minimumPinTypeSize = 9;
+
+    if (startOffset < 0 || propertySize <= 0 || startOffset + propertySize > this.bytes.length) {
+        return tags;
+    }
+
+    offset = startOffset;
+    end = startOffset + propertySize;
+
+    /**
+     * Read a packed FName from the current offset.
+     *
+     * @returns {string} resolved name
+     */
+    function readName() {
+        var name = "";
+
+        if (offset + 8 > end) {
+            return name;
+        }
+
+        nameIndex = view.getUint32(offset, that.useLittleEndian);
+        nameNumber = view.getUint32(offset + 4, that.useLittleEndian);
+        name = that.resolveFName((BigInt(nameNumber) * BigInt("4294967296")) + BigInt(nameIndex));
+        offset = offset + 8;
+
+        return name;
+    }
+
+    /**
+     * Resolve a package index into an object reference.
+     *
+     * @param {number} value - package index
+     * @returns {object} object reference data
+     */
+    function readObjectReference(value) {
+        var resolved;
+        var targetName = "";
+        var targetClass = "";
+
+        if (value > 0) {
+            resolved = that.uasset.exports[value - 1];
+            if (resolved) {
+                targetClass = that.resolveObjectClass(resolved);
+                targetName = resolved.objectName;
+            }
+        } else if (value < 0) {
+            resolved = that.uasset.imports.Imports[-value - 1];
+            if (resolved) {
+                targetClass = resolved.className;
+                targetName = resolved.objectName;
+            }
+        }
+
+        return {
+            packageIndex: value,
+            name        : targetName,
+            className   : targetClass
+        };
+    }
+
+    /**
+     * Convert a byte range to a hexadecimal string.
+     *
+     * @param {number} start - start position
+     * @param {number} stop  - stop position
+     * @returns {string} hexadecimal bytes
+     */
+    function rawBytes(start, stop) {
+        var raw = [];
+        var rawIndex = start;
+
+        for (; rawIndex < stop; ++rawIndex) {
+            raw.push(view.getUint8(rawIndex).toString(16).padStart(2, "0"));
+        }
+
+        return raw.join("");
+    }
+
+    /**
+     * Decode an FString value.
+     *
+     * @param {number} start - start position
+     * @param {number} stop  - stop position
+     * @returns {string} decoded string
+     */
+    function decodeString(start, stop) {
+        var length = view.getInt32(start, that.useLittleEndian);
+        var stringStart = start + 4;
+        var stringLength = Math.abs(length);
+        var stringEnd = Math.min(stop, stringStart + (stringLength * (length < 0 ? 2 : 1)));
+        var decoderEncoding = "utf-8";
+        var decoder;
+        var decoded;
+
+        if (length === 0 || stringStart > stop) {
+            return "";
+        }
+
+        if (length < 0) {
+            decoderEncoding = "utf-16le";
+        }
+
+        decoder = new TextDecoder(decoderEncoding);
+
+        decoded = decoder.decode(that.bytes.subarray(stringStart, stringEnd));
+        if (decoded.charCodeAt(decoded.length - 1) === 0) {
+            decoded = decoded.slice(0, -1);
+        }
+
+        return decoded;
+    }
+
+    while (offset + 8 <= end) {
+        tagStart = offset;
+        propertyName = readName();
+        if (!propertyName || propertyName === "None") {
+            break;
+        }
+
+        propertyType = readName();
+        if (offset + 8 > end) {
+            break;
+        }
+
+        tagSize = view.getInt32(offset, this.useLittleEndian);
+        offset = offset + 4;
+        tag = {
+            name       : propertyName,
+            type       : propertyType,
+            size       : tagSize,
+            arrayIndex : view.getInt32(offset, this.useLittleEndian),
+            startOffset: tagStart
+        };
+        offset = offset + 4;
+
+        if (propertyType === "BoolProperty") {
+            tag.boolValue = view.getUint8(offset) !== 0;
+            offset = offset + 1;
+        } else if (propertyType === "StructProperty") {
+            structName = readName();
+            tag.structName = structName;
+            if (this.uasset.header.FileVersionUE4 >= EUnrealEngineObjectUE4Version.VER_UE4_STRUCT_GUID_IN_PROPERTY_TAG.value) {
+                tag.structGuid = rawBytes(offset, offset + 16);
+                offset = offset + 16;
+            }
+        } else if (propertyType === "ArrayProperty" && this.uasset.header.FileVersionUE4 >= EUnrealEngineObjectUE4Version.VAR_UE4_ARRAY_PROPERTY_INNER_TAGS.value) {
+            tag.innerType = readName();
+        } else if (propertyType === "ByteProperty" || propertyType === "EnumProperty") {
+            tag.enumName = readName();
+        }
+
+        if (this.uasset.header.FileVersionUE4 >= EUnrealEngineObjectUE4Version.VER_UE4_PROPERTY_GUID_IN_PROPERTY_TAG.value) {
+            tag.hasPropertyGuid = view.getUint8(offset) !== 0;
+            offset = offset + 1;
+            if (tag.hasPropertyGuid) {
+                tag.propertyGuid = rawBytes(offset, offset + 16);
+                offset = offset + 16;
+            }
+        }
+
+        if (tagSize < 0 || offset + tagSize > end) {
+            tag.rawValue = "";
+            tags.push(tag);
+            break;
+        }
+
+        valueEnd = offset + tagSize;
+        tag.valueOffset = offset;
+        tag.endOffset = valueEnd;
+        if (propertyType === "BoolProperty") {
+            tag.value = tag.boolValue;
+        } else if (propertyType === "IntProperty" && tagSize >= 4) {
+            tag.value = view.getInt32(offset, this.useLittleEndian);
+        } else if (propertyType === "FloatProperty" && tagSize >= 4) {
+            tag.value = view.getFloat32(offset, this.useLittleEndian);
+        } else if (propertyType === "Int64Property" && tagSize >= 8) {
+            tag.value = view.getBigInt64(offset, this.useLittleEndian).toString();
+        } else if ((propertyType === "ByteProperty" || propertyType === "EnumProperty") && tagSize === 8) {
+            nameIndex = view.getUint32(offset, this.useLittleEndian);
+            nameNumber = view.getUint32(offset + 4, this.useLittleEndian);
+            tag.value = this.resolveFName((BigInt(nameNumber) * BigInt("4294967296")) + BigInt(nameIndex));
+        } else if (propertyType === "ByteProperty" && tagSize >= 1) {
+            if (tagSize === 8) {
+                nameIndex = view.getUint32(offset, this.useLittleEndian);
+                nameNumber = view.getUint32(offset + 4, this.useLittleEndian);
+                tag.value = this.resolveFName((BigInt(nameNumber) * BigInt("4294967296")) + BigInt(nameIndex));
+            } else {
+                tag.value = view.getUint8(offset);
+            }
+        } else if (propertyType === "NameProperty" && tagSize >= 8) {
+            nameIndex = view.getUint32(offset, that.useLittleEndian);
+            nameNumber = view.getUint32(offset + 4, that.useLittleEndian);
+            tag.value = that.resolveFName((BigInt(nameNumber) * BigInt("4294967296")) + BigInt(nameIndex));
+        } else if (["ObjectProperty", "ClassProperty", "InterfaceProperty", "WeakObjectProperty"].indexOf(propertyType) !== -1 && tagSize >= 4) {
+            reference = view.getInt32(offset, this.useLittleEndian);
+            tag.value = readObjectReference(reference);
+        } else if (propertyType === "StrProperty" && tagSize >= 4) {
+            tag.value = decodeString(offset, valueEnd);
+        } else if (propertyType === "ArrayProperty" && tagSize >= 4) {
+            arrayCount = view.getInt32(offset, this.useLittleEndian);
+            values = [];
+            offset = offset + 4;
+            if (arrayCount >= 0 && arrayCount <= tagSize) {
+                for (idx = 0; idx < arrayCount && offset < valueEnd; ++idx) {
+                    if (["ObjectProperty", "ClassProperty", "InterfaceProperty"].indexOf(tag.innerType) !== -1 && offset + 4 <= valueEnd) {
+                        values.push(readObjectReference(view.getInt32(offset, this.useLittleEndian)));
+                        offset += 4;
+                    } else if (tag.innerType === "NameProperty" && offset + 8 <= valueEnd) {
+                        nameIndex = view.getUint32(offset, this.useLittleEndian);
+                        nameNumber = view.getUint32(offset + 4, this.useLittleEndian);
+                        values.push(that.resolveFName((BigInt(nameNumber) * BigInt("4294967296")) + BigInt(nameIndex)));
+                        offset = offset + 8;
+                    } else if (tag.innerType === "IntProperty" && offset + 4 <= valueEnd) {
+                        values.push(view.getInt32(offset, this.useLittleEndian));
+                        offset = offset + 4;
+                    } else {
+                        break;
+                    }
+                }
+            }
+
+            tag.value = values;
+            offset = valueEnd;
+        } else if (propertyType === "StructProperty" && tag.structName === "EdGraphPinType" && tagSize >= minimumPinTypeSize) {
+            arrayCount = view.getInt32(offset, this.useLittleEndian);
+            nameIndex = offset + 4 + arrayCount;
+            if (arrayCount > 0 && nameIndex + 12 <= valueEnd) {
+                tag.value = {
+                    category      : decodeString(offset, valueEnd),
+                    additionalData: rawBytes(offset + 4 + arrayCount, valueEnd)
+                };
+                tag.rawValue = rawBytes(offset, valueEnd);
+            } else {
+                tag.rawValue = rawBytes(offset, valueEnd);
+            }
+        } else if (propertyType === "StructProperty" && tag.structName === "MemberReference") {
+            tag.value = this.decodePropertyRange(offset, tagSize);
+            tag.rawValue = rawBytes(offset, valueEnd);
+        } else {
+            tag.rawValue = rawBytes(offset, valueEnd);
+        }
+
+        tags.push(tag);
+        offset = valueEnd;
+    }
+
+    return tags;
+};
+/* eslint-enable max-lines-per-function,complexity,max-statements,no-ternary,operator-assignment */
+
+/**
+ * Resolve an export's class name.
+ *
+ * @function ReaderUasset#resolveObjectClass
+ * @param {object} exp - export entry
+ * @returns {string} class name
+ * @private
+ */
+ReaderUasset.prototype.resolveObjectClass = function resolveObjectClass(exp) {
+    var classIndex = exp.classIndex;
+    var classExp;
+
+    if (classIndex > 0) {
+        classExp = this.uasset.exports[classIndex - 1];
+        if (classExp) {
+            return this.resolveObjectClass(classExp);
+        }
+
+        return "";
+    }
+
+    if (classIndex < 0) {
+        classExp = this.uasset.imports.Imports[-classIndex - 1];
+        if (classExp) {
+            return classExp.objectName;
+        }
+
+        return "";
+    }
+
+    return "";
+};
+
+/**
+ * Decode the custom serialized pin array used by later UE4 packages.
+ *
+ * @function ReaderUasset#decodeCustomBlueprintPins
+ * @param {number} exportIndex - one-based node export index
+ * @returns {Array} custom pin data
+ * @private
+ */
+/* eslint-disable max-lines-per-function,complexity,max-statements,operator-assignment,no-magic-numbers */
+ReaderUasset.prototype.decodeCustomBlueprintPins = function decodeCustomBlueprintPins(exportIndex) {
+    /** @type {object} */
+    var exp = this.uasset.exports[exportIndex - 1];
+    /** @type {Array} */
+    var properties = this.decodeExportProperties(exportIndex);
+    /** @type {object} */
+    var view = new DataView(this.bytes.buffer, this.bytes.byteOffset, this.bytes.byteLength);
+    /** @type {Array} */
+    var pins = [];
+    /** @type {number} */
+    var offset;
+    /** @type {number} */
+    var end;
+    /** @type {number} */
+    var count;
+    /** @type {number} */
+    var cursor;
+    /** @type {number} */
+    var nextStart;
+    /** @type {number} */
+    var nameOffset;
+    /** @type {number} */
+    var categoryOffset;
+    /** @type {number} */
+    var nameIndex;
+    /** @type {number} */
+    var nameNumber;
+    /** @type {number} */
+    var categoryObjectIndex;
+    /** @type {number} */
+    var idx;
+    /** @type {number} */
+    var byteIndex;
+    /** @type {number} */
+    var guidByte;
+    /** @type {boolean} */
+    var equal;
+    /** @type {string} */
+    var name;
+    /** @type {string} */
+    var category;
+    /** @type {string} */
+    var subCategory;
+    /** @type {string} */
+    var guid;
+    /** @type {string} */
+    var categoryObjectName;
+    /** @type {object} */
+    var pin;
+    /** @type {Array} */
+    var categories = ["exec", "bool", "byte", "class", "delegate", "double", "float", "int", "int64", "name", "object", "real", "string", "struct", "text", "interface", "softobject", "softclass", "wildcard", "fieldpath", "enum"];
+    if (!exp || properties.length === 0) {
+        return pins;
+    }
+
+    offset = properties[properties.length - 1].endOffset + 8;
+    end = Number(exp.serialOffset) + Number(exp.serialSize);
+    if (offset + 8 > end || view.getInt32(offset, this.useLittleEndian) !== 0) {
+        return pins;
+    }
+
+    count = view.getInt32(offset + 4, this.useLittleEndian);
+    if (count <= 0 || count > 1024) {
+        return pins;
+    }
+
+    cursor = offset + 8;
+    for (idx = 0; idx < count && cursor + 36 <= end; ++idx) {
+        nextStart = cursor;
+        while (nextStart + 36 <= end) {
+            equal = view.getInt32(nextStart - 8, this.useLittleEndian) === 0 &&
+                view.getInt32(nextStart - 4, this.useLittleEndian) === exportIndex;
+            for (byteIndex = 0; equal && byteIndex < 16; ++byteIndex) {
+                if (view.getUint8(nextStart + byteIndex) !== view.getUint8(nextStart + 20 + byteIndex)) {
+                    equal = false;
+                }
+            }
+
+            if (equal) {
+                nameIndex = view.getUint32(nextStart + 36, this.useLittleEndian);
+                nameNumber = view.getUint32(nextStart + 40, this.useLittleEndian);
+                if (nameIndex < this.uasset.names.length && nameNumber === 0) {
+                    break;
+                }
+            }
+
+            nextStart += 1;
+        }
+
+        if (nextStart + 44 > end) {
+            break;
+        }
+
+        nameOffset = nextStart + 36;
+        nameIndex = view.getUint32(nameOffset, this.useLittleEndian);
+        nameNumber = view.getUint32(nameOffset + 4, this.useLittleEndian);
+        name = this.resolveFName((BigInt(nameNumber) * BigInt("4294967296")) + BigInt(nameIndex));
+        guid = "";
+        for (byteIndex = 0; byteIndex < 4; ++byteIndex) {
+            for (guidByte = 3; guidByte >= 0; --guidByte) {
+                guid += view.getUint8(nextStart + (byteIndex * 4) + guidByte).toString(16).padStart(2, "0");
+            }
+        }
+        guid = guid.toUpperCase();
+
+        category = "";
+        subCategory = "";
+        categoryOffset = nameOffset + 8;
+        while (categoryOffset + 20 <= end && categoryOffset < nextStart + 512) {
+            nameIndex = view.getUint32(categoryOffset, this.useLittleEndian);
+            nameNumber = view.getUint32(categoryOffset + 4, this.useLittleEndian);
+            if (nameNumber === 0 && nameIndex < this.uasset.names.length && categories.indexOf(this.uasset.names[nameIndex].Name) !== -1) {
+                category = this.uasset.names[nameIndex].Name;
+                subCategory = this.resolveFName((BigInt(view.getUint32(categoryOffset + 12, this.useLittleEndian)) * BigInt("4294967296")) + BigInt(view.getUint32(categoryOffset + 8, this.useLittleEndian)));
+                categoryObjectIndex = view.getInt32(categoryOffset + 16, this.useLittleEndian);
+                categoryObjectName = "";
+                if (categoryObjectIndex > 0 && this.uasset.exports[categoryObjectIndex - 1]) {
+                    categoryObjectName = this.uasset.exports[categoryObjectIndex - 1].objectName;
+                } else if (categoryObjectIndex < 0 && this.uasset.imports.Imports[-categoryObjectIndex - 1]) {
+                    categoryObjectName = this.uasset.imports.Imports[-categoryObjectIndex - 1].objectName;
+                }
+                break;
+            }
+
+            categoryOffset += 1;
+        }
+
+        pin = {
+            pinId                     : guid,
+            nodeExportIndex: exportIndex,
+            name                       : name,
+            direction                  : "input",
+            tooltip                    : "",
+            type                       : {
+                category         : category,
+                subCategory      : subCategory,
+                subCategoryObject: {packageIndex: categoryObjectIndex, name: categoryObjectName}
+            },
+            defaultValue             : "",
+            autogeneratedDefaultValue: "",
+            linkedTo                 : [],
+            properties               : [],
+            recordStart              : nextStart - 8
+        };
+        if (categoryOffset > 0 && view.getUint8(categoryOffset - 1) === 1) {
+            pin.direction = "output";
+        }
+
+        pins.push(pin);
+        cursor = nextStart + 44;
+    }
+
+    for (idx = 0; idx < pins.length; ++idx) {
+        if (idx + 1 < pins.length) {
+            pins[idx].recordEnd = pins[idx + 1].recordStart;
+        } else {
+            pins[idx].recordEnd = end;
+        }
+    }
+
+    return pins;
+};
+/* eslint-enable max-lines-per-function,complexity,max-statements,operator-assignment,no-magic-numbers */
+
+/**
+ * Decode an EdGraphPin export.
+ *
+ * @function ReaderUasset#decodeBlueprintPin
+ * @param {number} exportIndex - one-based export index
+ * @returns {object} decoded pin data
+ * @private
+ */
+ReaderUasset.prototype.decodeBlueprintPin = function decodeBlueprintPin(exportIndex) {
+    /** @type {Array} */
+    var properties = this.decodeExportProperties(exportIndex);
+    /** @type {object} */
+    var property;
+    /** @type {object} */
+    var pin = {
+        exportIndex              : exportIndex,
+        name                     : "",
+        direction                : "input",
+        tooltip                  : "",
+        type                     : "",
+        defaultValue             : "",
+        autogeneratedDefaultValue: "",
+        linkedTo                 : [],
+        properties               : properties
+    };
+    /** @type {number} */
+    var idx = 0;
+
+    for (; idx < properties.length; ++idx) {
+        property = properties[idx];
+        if (property.name === "PinName") {
+            pin.name = property.value;
+        } else if (property.name === "Direction") {
+            pin.direction = property.value;
+        } else if (property.name === "PinType") {
+            if (property.value) {
+                pin.type = property.value;
+            } else if (property.rawValue) {
+                pin.type = property.rawValue;
+            }
+        } else if (property.name === "DefaultValue") {
+            pin.defaultValue = property.value;
+        } else if (property.name === "AutogeneratedDefaultValue") {
+            pin.autogeneratedDefaultValue = property.value;
+        } else if (property.name === "PinToolTip") {
+            pin.tooltip = property.value;
+        } else if (property.name === "LinkedTo" && Array.isArray(property.value)) {
+            pin.linkedTo = property.value.map(function mapLink(link) {
+                var target = {exportIndex: 0, name: link.name};
+
+                if (link.packageIndex > 0) {
+                    target.exportIndex = link.packageIndex;
+                }
+
+                return target;
+            });
+        }
+    }
+
+    return pin;
+};
+
+/**
+ * Resolve custom pin links by matching serialized pin GUIDs.
+ *
+ * @function ReaderUasset#resolveCustomBlueprintPinLinks
+ * @param {Array} graphs - decoded Blueprint graphs
+ * @returns {undefined}
+ * @private
+ */
+/* eslint-disable no-magic-numbers */
+ReaderUasset.prototype.resolveCustomBlueprintPinLinks = function resolveCustomBlueprintPinLinks(graphs) {
+    /** @type {Array} */
+    var pins = [];
+    /** @type {object} */
+    var pinsByGuid = Object.create(null);
+    /** @type {object} */
+    var linkedGuids;
+    /** @type {number} */
+    var idxGraph = 0;
+    /** @type {number} */
+    var idxNode;
+    /** @type {number} */
+    var idxPin;
+    /** @type {number} */
+    /** @type {number} */
+    var byteOffset;
+    /** @type {number} */
+    var rawByte;
+    /** @type {string} */
+    var recordHex;
+    /** @type {string} */
+    var rawGuid;
+    /** @type {object} */
+    var pin;
+    /** @type {object} */
+    var target;
+
+    /**
+     * Convert a display GUID to the byte order used in the package.
+     *
+     * @param {string} value - display GUID
+     * @returns {string} package byte order
+     */
+    function guidToRaw(value) {
+        var group = 0;
+        var byte;
+        var raw = "";
+
+        for (; group < 4; ++group) {
+            for (byte = 3; byte >= 0; --byte) {
+                raw = raw + value.slice((group * 8) + (byte * 2), (group * 8) + (byte * 2) + 2);
+            }
+        }
+
+        return raw.toLowerCase();
+    }
+
+    for (; idxGraph < graphs.length; ++idxGraph) {
+        for (idxNode = 0; idxNode < graphs[idxGraph].nodes.length; ++idxNode) {
+            for (idxPin = 0; idxPin < graphs[idxGraph].nodes[idxNode].pins.length; ++idxPin) {
+                pin = graphs[idxGraph].nodes[idxNode].pins[idxPin];
+                if (pin.recordStart !== undefined) {
+                    pins.push(pin);
+                    pinsByGuid[guidToRaw(pin.pinId)] = pin;
+                }
+            }
+        }
+    }
+
+    for (idxPin = 0; idxPin < pins.length; ++idxPin) {
+        pin = pins[idxPin];
+        recordHex = "";
+        linkedGuids = Object.create(null);
+        for (byteOffset = pin.recordStart; byteOffset < pin.recordEnd; ++byteOffset) {
+            rawByte = this.bytes[byteOffset].toString(16).padStart(2, "0");
+            recordHex = recordHex + rawByte;
+        }
+
+        for (byteOffset = 0; byteOffset + 32 <= recordHex.length; byteOffset = byteOffset + 2) {
+            rawGuid = recordHex.slice(byteOffset, byteOffset + 32);
+            target = pinsByGuid[rawGuid];
+            if (target && target.pinId !== pin.pinId && !linkedGuids[rawGuid]) {
+                pin.linkedTo.push({
+                    pinId          : target.pinId,
+                    nodeExportIndex: target.nodeExportIndex,
+                    name           : target.name
+                });
+                linkedGuids[rawGuid] = true;
+            }
+        }
+    }
+
+    for (idxPin = 0; idxPin < pins.length; ++idxPin) {
+        delete pins[idxPin].recordStart;
+        delete pins[idxPin].recordEnd;
+    }
+};
+/* eslint-enable no-magic-numbers */
+
+// endregion
+
 // Freeze prototype for security issue about prototype pollution.
 Object.freeze(ReaderUasset.prototype);
 Object.freeze(ReaderUasset);
