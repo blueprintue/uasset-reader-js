@@ -43,6 +43,10 @@
         }
 
         .viewer {
+            display: block;
+        }
+
+        .asset-viewer {
             display: flex;
         }
 
@@ -67,6 +71,14 @@
 
         .uasset-explorer {
             font-family: monospace;
+            white-space: pre;
+        }
+
+        .blueprint-output {
+            background-color: #171717;
+            border: 1px solid #555;
+            overflow: auto;
+            padding: 12px;
             white-space: pre;
         }
 
@@ -223,15 +235,21 @@
     </div>
 
     <div class="viewer hidden" id="viewer-container">
-        <div class="uasset-hex-values-container">
-            <h2>.uasset hex values</h2>
-            <div class="uasset-hex-values" id="uasset-hex-values"></div>
+        <div class="blueprint-container">
+            <h2>Decoded Blueprint graphs and nodes</h2>
+            <pre class="blueprint-output" id="blueprint-output"></pre>
         </div>
-        <div class="uasset-explorer-container">
-            <h2>.uasset explorer</h2>
-            <div class="uasset-explorer" id="uasset-explorer"></div>
-            <h2>.uasset resources</h2>
-            <div id="uasset-resources"></div>
+        <div class="asset-viewer">
+            <div class="uasset-hex-values-container">
+                <h2>.uasset hex values</h2>
+                <div class="uasset-hex-values" id="uasset-hex-values"></div>
+            </div>
+            <div class="uasset-explorer-container">
+                <h2>.uasset explorer</h2>
+                <div class="uasset-explorer" id="uasset-explorer"></div>
+                <h2>.uasset resources</h2>
+                <div id="uasset-resources"></div>
+            </div>
         </div>
     </div>
 
@@ -250,7 +268,8 @@
                         hideLoading();
 
                         const bytes = new Uint8Array(buffer);
-                        const out = new window.blueprintUE.uasset.ReaderUasset().analyze(bytes, true);
+                        const reader = new window.blueprintUE.uasset.ReaderUasset();
+                        const out = reader.analyze(bytes, true);
 
                         if (out instanceof Error) {
                             showError(out.message);
@@ -259,6 +278,7 @@
 
                         showViewer();
 
+                        document.getElementById("blueprint-output").textContent = JSON.stringify(reader.decodeBlueprint(), null, 2);
                         fillUassetHexValues(bytes, out.hexView);
                         fillUassetExplorer(out);
                         fillUassetRessources(out);
