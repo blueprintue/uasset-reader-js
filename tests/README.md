@@ -6,9 +6,29 @@ There is also text file from copy paste text when available.
 All tests needs to pass each version from 4.0 to 5.8.
 
 ## bp_actor_empty
-It's a blueprint Actor with no nodes.  
+It's a blueprint Actor with no nodes.
 
 1. Right click and select `Blueprint Class`
 2. Choose `Actor`
 3. Rename to `BP_Actor_Empty` and open it
 4. Click on Event Graph tab and remove 3 default event nodes
+
+## bp_actor_default_variables
+It's a blueprint Actor with only default variables.
+
+1. Right click and select `Blueprint Class`
+2. Choose `Actor`
+3. Rename to `BP_Actor_Variables` and open it
+4. Click on Event Graph tab and remove 3 default event nodes
+5. Create variables for each scalar (bool, byte, int, integer, integer64, float, name, string, text, vector, rotator, transform, enum (EMovementMode), struct (LinearColor), interface (UserListEntry), object types (AI CoOntroller)) and each type (single, array, set map)
+    - In Constructor Script it will be local variables
+      - `loc_byte_single`: with category `loc_byte`
+      - `loc_byte_array`: with category `loc_byte`
+      - `loc_byte_set`: with category `loc_byte`
+      - `loc_byte_map`: with category `loc_byte` and map's value `bool`
+    - In Event Graph it will be global variables
+      - `byte_single`: with category `byte`
+      - `byte_array`: with category `byte`
+      - `byte_set`: with category `byte`
+      - `byte_map`: with category `byte` and map's value `bool`
+6. Copy/Paste for each variable definitions and paste it in a file called `variables.txt` for variables in Event Graph and `loc_variables.txt` for variables in Constructor Script
